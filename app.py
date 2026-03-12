@@ -60,11 +60,13 @@ def seconds_to_time(seconds):
     s = seconds % 60
     return f"{h:02d}:{m:02d}:{s:02d}"
 
+
 def get_title_from_url(url):
     parsed = urlparse(url)
     clean_path = parsed.path
     filename = os.path.basename(clean_path)
     return unquote(filename)
+
 
 # ==================== 配置文件管理 ====================
 class ConfigManager:
@@ -401,7 +403,6 @@ class SimpleDLNA:
 
         self._log("❌ 播放失败")
         return False
-
 
     def play(self):
         """恢复播放"""
