@@ -716,6 +716,8 @@ class DLNAGui:
         self.root.geometry("950x720")
         self.root.minsize(850, 650)
 
+        self.set_window_icon()
+
         # 设置样式
         self.style = ttk.Style()
         self.style.theme_use('clam')
@@ -781,6 +783,25 @@ class DLNAGui:
         self.root.after(100, self.auto_discover_devices)
         if self.device_url.get():
             self.root.after(500, self.auto_connect_device)
+
+    def set_window_icon(self):
+        """设置窗口标题栏图标"""
+        try:
+            # 统一的资源路径获取函数
+            def resource_path(relative_path):
+                """获取资源的绝对路径，兼容开发环境和PyInstaller打包环境"""
+                try:
+                    # PyInstaller 创建的临时文件夹
+                    base_path = sys._MEIPASS
+                except Exception:
+                    # 开发环境，使用脚本所在目录
+                    base_path = os.path.dirname(os.path.abspath(__file__))
+                return os.path.join(base_path, relative_path)
+            icon_path = resource_path("logo.ico")
+            if os.path.exists(icon_path):
+                self.root.iconbitmap(icon_path)
+        except Exception as e:
+            print(f"设置图标失败: {e}")
 
     def create_widgets(self):
         # 主框架

@@ -1,4 +1,7 @@
 .idea/
 venv/
 .venv/
+build/
+dist/
+app.spec
 dlna_play_config.json

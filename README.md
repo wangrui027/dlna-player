@@ -21,7 +21,7 @@ pip install requests
 
 ## 使用方式
 
-```python
+```bash
 python app.py
 ```
 
@@ -41,3 +41,10 @@ python app.py
 ## 配置存储
 
 配置文件位于 `~/.dlna-player/config.json`
+
+## 编译打包
+
+```bash
+pyinstaller --onefile --windowed --upx-dir="D:\Program Files\upx" --add-data "logo.ico;." --icon=logo.ico app.py
+```
+
