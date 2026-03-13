@@ -79,11 +79,24 @@ def console_log(msg, level="INFO"):
 
 
 def time_to_seconds(time_str):
-    """将时间字符串(HH:MM:SS)转换为秒数"""
+    """将时间字符串(HH:MM:SS 或 HH:MM:SS.000)转换为秒数"""
     try:
-        h, m, s = map(int, time_str.split(":"))
-        return h * 3600 + m * 60 + s
-    except:
+        # 移除毫秒部分（如果存在）
+        if '.' in time_str:
+            time_str = time_str.split('.')[0]
+
+        # 处理可能的时间格式
+        parts = time_str.split(':')
+        if len(parts) == 3:
+            h, m, s = map(int, parts)
+            return h * 3600 + m * 60 + s
+        elif len(parts) == 2:
+            m, s = map(int, parts)
+            return m * 60 + s
+        else:
+            return 0
+    except Exception as e:
+        print(f"时间转换错误: {e}, 输入: {time_str}")
         return 0
 
 
@@ -447,12 +460,13 @@ class SimpleDLNA:
         return False
 
     def seek(self, position):
-        """跳转到指定位置（秒）"""
-        # 将秒转换为UPnP时间格式 H:MM:SS
+        """跳转到指定位置（秒），使用带毫秒的UPnP时间格式"""
+        # 将秒转换为UPnP时间格式 H:MM:SS.000
         hours = position // 3600
         minutes = (position % 3600) // 60
         seconds = position % 60
-        time_str = f"{hours:02d}:{minutes:02d}:{seconds:02d}"
+        # 使用带毫秒的格式（毫秒部分设为0）
+        time_str = f"{hours:02d}:{minutes:02d}:{seconds:02d}.000"
 
         args = {
             'InstanceID': 0,
@@ -473,13 +487,13 @@ class SimpleDLNA:
 
         # 构建SOAP请求
         soap_body = '''<?xml version="1.0" encoding="utf-8"?>
-<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/">
-  <s:Body>
-    <u:GetPositionInfo xmlns:u="urn:schemas-upnp-org:service:AVTransport:1">
-      <InstanceID>0</InstanceID>
-    </u:GetPositionInfo>
-  </s:Body>
-</s:Envelope>'''
+    <s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/">
+      <s:Body>
+        <u:GetPositionInfo xmlns:u="urn:schemas-upnp-org:service:AVTransport:1">
+          <InstanceID>0</InstanceID>
+        </u:GetPositionInfo>
+      </s:Body>
+    </s:Envelope>'''
 
         headers = {
             'Content-Type': 'text/xml; charset="utf-8"',
@@ -507,16 +521,16 @@ class SimpleDLNA:
                         track_duration = None
                         for child in pos_info:
                             if 'RelTime' in child.tag:
-                                rel_time = child.text
+                                rel_time = child.text  # 保持原始格式，包含毫秒
                             elif 'TrackDuration' in child.tag:
-                                track_duration = child.text
+                                track_duration = child.text  # 保持原始格式，包含毫秒
 
                         if rel_time and track_duration:
                             return {
-                                'rel_time': rel_time,
-                                'track_duration': track_duration
+                                'rel_time': rel_time,  # 原始格式（可能包含毫秒）
+                                'track_duration': track_duration  # 原始格式（可能包含毫秒）
                             }
-            return None
+                return None
         except Exception as e:
             print(f"获取位置信息异常: {e}")
             return None
@@ -1173,18 +1187,24 @@ class DLNAGui:
                             self.log(f"⚠️ Seek 超时（查询失败）", 'warning')
                         continue
 
+                # 在进度更新线程中，修改显示部分
                 info = self.dlna.get_position_info()
                 if info:
-                    rel = info["rel_time"]
-                    dur = info["track_duration"]
+                    rel = info["rel_time"]  # 原始格式（可能包含毫秒）
+                    dur = info["track_duration"]  # 原始格式（可能包含毫秒）
 
-                    cur_sec = time_to_seconds(rel)
+                    # 显示时去掉毫秒
+                    display_rel = rel.split('.')[0] if '.' in rel else rel
+                    display_dur = dur.split('.')[0] if '.' in dur else dur
+
+                    cur_sec = time_to_seconds(rel)  # 内部计算仍使用完整的原始字符串
                     total_sec = time_to_seconds(dur)
 
                     self.total_seconds = total_sec
 
-                    self.root.after(0, lambda r=rel: self.current_position.set(r))
-                    self.root.after(0, lambda d=dur: self.total_duration.set(d))
+                    # 更新UI显示（去掉毫秒）
+                    self.root.after(0, lambda r=display_rel: self.current_position.set(r))
+                    self.root.after(0, lambda d=display_dur: self.total_duration.set(d))
 
                     if total_sec > 0:
                         percent = cur_sec / total_sec * 100
