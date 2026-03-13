@@ -6,8 +6,8 @@ DLNA视频推流GUI程序
 支持：远程视频推流、本地视频服务器推流、播放控制、进度控制
 """
 
-# 导入视频服务器相关模块
 import http.server
+import inspect
 import json
 import mimetypes
 import os
@@ -20,6 +20,7 @@ import time
 import tkinter as tk
 import urllib.parse
 import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from tkinter import ttk, filedialog, messagebox
 from tkinter.scrolledtext import ScrolledText
 from urllib.parse import urljoin, urlparse, urlunparse, quote, unquote
@@ -42,6 +43,39 @@ def get_public_ip():
         return ip
     except Exception:
         return "127.0.0.1"
+
+
+def console_log(msg, level="INFO"):
+    """自定义控制台日志函数
+
+    Args:
+        msg: 日志消息
+        level: 日志级别 (INFO, DEBUG, WARNING, ERROR)
+    """
+    # 获取调用栈信息
+    frame = inspect.currentframe().f_back
+    frame.f_code.co_filename.split('/')[-1]
+    lineno = frame.f_lineno
+    func_name = frame.f_code.co_name
+
+    # 获取类名（如果存在）
+    class_name = ""
+    if 'self' in frame.f_locals:
+        class_name = frame.f_locals['self'].__class__.__name__
+    elif 'cls' in frame.f_locals:
+        class_name = frame.f_locals['cls'].__name__
+
+    # 当前时间
+    timestamp = time.strftime('%Y-%m-%d %H:%M:%S', time.localtime())
+
+    # 构建日志前缀
+    if class_name:
+        prefix = f"[{timestamp}] [{level}] [{class_name}.{func_name}:{lineno}]"
+    else:
+        prefix = f"[{timestamp}] [{level}] [{func_name}:{lineno}]"
+
+    # 打印日志
+    print(f"{prefix} {msg}")
 
 
 def time_to_seconds(time_str):
@@ -144,7 +178,9 @@ class SSDPDiscovery:
     SSDP_PORT = 1900
     SSDP_MX = 2
     # SSDP_ST = "ssdp:all"
-    SSDP_ST = "urn:schemas-upnp-org:device:MediaRenderer:1"
+    SSDP_ST = "upnp:rootdevice"
+
+    # SSDP_ST = "urn:schemas-upnp-org:device:MediaRenderer:1"
 
     def __init__(self, timeout=3):
         self.timeout = timeout
@@ -152,92 +188,77 @@ class SSDPDiscovery:
 
     def discover(self):
         """发现网络中的DLNA设备"""
-        self.devices = []
-
-        # 创建UDP socket
-        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
-        sock.settimeout(self.timeout)
-        sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 2)
-
-        # 发送SSDP搜索请求
-        search_request = (
-            f'M-SEARCH * HTTP/1.1\r\n'
-            f'HOST: {self.SSDP_ADDR}:{self.SSDP_PORT}\r\n'
-            f'MAN: "ssdp:discover"\r\n'
-            f'MX: {self.SSDP_MX}\r\n'
-            f'ST: {self.SSDP_ST}\r\n'
-            '\r\n'
-        )
+        raw_devices = {}  # location -> (ip, st)
+        sock = None
 
         try:
+            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
+            sock.settimeout(self.timeout)
+            sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 2)
+
+            # 发送SSDP搜索请求
+            search_request = (
+                f'M-SEARCH * HTTP/1.1\r\n'
+                f'HOST: {self.SSDP_ADDR}:{self.SSDP_PORT}\r\n'
+                f'MAN: "ssdp:discover"\r\n'
+                f'MX: {self.SSDP_MX}\r\n'
+                f'ST: {self.SSDP_ST}\r\n'
+                '\r\n'
+            )
+
             sock.sendto(search_request.encode(), (self.SSDP_ADDR, self.SSDP_PORT))
 
-            start_time = time.time()
-            while time.time() - start_time < self.timeout:
+            start = time.time()
+            while time.time() - start < self.timeout:
                 try:
                     data, addr = sock.recvfrom(1024)
-                    self._parse_response(data.decode(), addr)
+                    # 解析响应
+                    headers = {}
+                    for line in data.decode().split('\r\n'):
+                        if ': ' in line:
+                            k, v = line.split(': ', 1)
+                            headers[k.lower()] = v
+
+                    location = headers.get('location')
+                    st = headers.get('st', '')
+                    if location:
+                        raw_devices[location] = (addr[0], st)  # 存储ip和st
+
                 except socket.timeout:
                     continue
-                except Exception as e:
-                    print(f"接收响应出错: {e}")
-
         finally:
-            sock.close()
+            if sock:
+                sock.close()
 
+        # 并发获取名称
+        self.devices = []
+        with ThreadPoolExecutor(max_workers=10) as ex:
+            futures = {ex.submit(self._quick_get_name, loc): loc for loc in raw_devices}
+            for f in as_completed(futures):
+                loc = futures[f]
+                name = f.result()
+                if name:  # 只添加成功获取名称的设备
+                    ip, st = raw_devices[loc]
+                    self.devices.append({
+                        'location': loc,
+                        'name': name,
+                        'address': ip,
+                        'st': st
+                    })
+
+        # 按名称排序
+        self.devices.sort(key=lambda x: x['name'])
         return self.devices
 
-    def _parse_response(self, response, addr):
-        """解析SSDP响应"""
+    def _quick_get_name(self, location):
+        """快速获取设备名称"""
         try:
-            lines = response.split('\r\n')
-            headers = {}
-            for line in lines:
-                if ': ' in line:
-                    key, value = line.split(': ', 1)
-                    headers[key.lower()] = value
-
-            location = headers.get('location')
-            server = headers.get('server', 'Unknown')
-            st = headers.get('st', '')
-
-            if location and 'description.xml' in location:
-                # 获取设备名称
-                device_name = self._get_device_name(location)
-
-                device_info = {
-                    'location': location,
-                    'server': server,
-                    'st': st,
-                    'address': addr[0],
-                    'name': device_name
-                }
-
-                # 去重
-                if not any(d['location'] == location for d in self.devices):
-                    self.devices.append(device_info)
-
-        except Exception as e:
-            print(f"解析响应出错: {e}")
-
-    def _get_device_name(self, location):
-        """从设备描述文件中获取设备名称"""
-        try:
-            response = requests.get(location, timeout=2)
-            root = ET.fromstring(response.text)
-
-            # 查找设备名称
-            friendly_name = root.find('.//{urn:schemas-upnp-org:device-1-0}friendlyName')
-            if friendly_name is not None and friendly_name.text:
-                return friendly_name.text
-
+            r = requests.get(location, timeout=1)
+            import re
+            match = re.search(r'<friendlyName[^>]*>(.*?)</friendlyName>', r.text, re.DOTALL)
+            return match.group(1).strip() if match else None
         except:
-            pass
-
-        # 如果获取失败，使用IP地址作为名称
-        parsed = urlparse(location)
-        return f"DLNA设备 ({parsed.hostname})"
-
+            return None
 
 # ==================== DLNA客户端类 ====================
 class SimpleDLNA:
